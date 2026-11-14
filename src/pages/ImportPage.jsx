@@ -1,4 +1,5 @@
-// Versie: Fix172
+// Versie: Fix173
+// Fix173 - Evi transactieoverzicht: aankopen, verkopen, kosten en rente aanvullen
 // Fix172 - DEGIRO rekeningoverzicht: dividend per fonds, waarschuwing bij afwijking jaaroverzicht
 // Fix171 - DEGIRO rekeningoverzicht: aankopen, verkopen en kosten aanvullen; gedraaide (liggende) pagina's goed lezen
 // Fix102 - Multi-file import — meerdere PDF bestanden tegelijk
@@ -8,7 +9,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { pasProductsheetToe } from '../services/rekeningMeta';
-import { importeerBank, verwerkDegiroTransacties, telJaarData, verwijderJaarData, jaarWaarschuwing } from '../hooks/useLocalDB';
+import { importeerBank, verwerkTransactieOverzicht, telJaarData, verwijderJaarData, jaarWaarschuwing } from '../hooks/useLocalDB';
 import { parseerPDF, detectBankType } from '../services/pdfParser';
 import Layout from '../components/Layout';
 import Breadcrumb from '../components/Breadcrumb';
@@ -272,7 +273,7 @@ export default function ImportPage() {
     const jaren = new Set();
     for (const item of bestanden) {
       if (item.status !== 'herkend' || !item.resultaat) continue;
-      if (item.resultaat.type === 'degiro_transacties') continue; // vult alleen aan, wist niets
+      if (item.resultaat.type?.endsWith('_transacties')) continue; // vult alleen aan, wist niets
       if (item.resultaat.meerdere_jaren) {
         item.resultaat.jaren.forEach((j, i) => { if (item.geselecteerd[i]) jaren.add(j.jaar); });
       } else if (Object.values(item.geselecteerd || {}).some(Boolean)) {
@@ -317,16 +318,16 @@ export default function ImportPage() {
 
     // Fix171: rekeningoverzichten als laatste, zodat het jaaroverzicht uit dezelfde batch er al staat
     const volgorde = [...bestanden].sort((a, b) =>
-      (a.resultaat?.type === 'degiro_transacties') - (b.resultaat?.type === 'degiro_transacties'));
+      !!a.resultaat?.type?.endsWith('_transacties') - !!b.resultaat?.type?.endsWith('_transacties'));
     for (const item of volgorde) {
       if (item.status !== 'herkend' || !item.resultaat) continue;
       const { resultaat, geselecteerd, importJaar } = item;
 
       try {
-        if (resultaat.type === 'degiro_transacties') {
+        if (resultaat.type?.endsWith('_transacties')) {
           if (!geselecteerd[0]) continue;
-          const t = await verwerkDegiroTransacties(importJaar, resultaat);
-          transacties.push({ jaar: importJaar, ...t, waarschuwingen: [...(resultaat.waarschuwingen || []), ...(t.waarschuwingen || [])] });
+          const t = await verwerkTransactieOverzicht(importJaar, resultaat);
+          transacties.push({ jaar: importJaar, bank: resultaat.bank, ...t, waarschuwingen: [...(resultaat.waarschuwingen || []), ...(t.waarschuwingen || [])] });
         } else if (resultaat.meerdere_jaren) {
           const geselecteerdeJaren = resultaat.jaren.filter((_, i) => geselecteerd[i]);
           for (const { jaar, rekening } of geselecteerdeJaren) {
@@ -388,7 +389,7 @@ export default function ImportPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-white">Jaaroverzichten importeren</h1>
-            <p className="text-sm text-slate-400">Upload meerdere PDF's tegelijk — Centraal Beheer, ING, Raisin, DEGIRO (jaaroverzicht + rekeningoverzicht), Evi, ABN AMRO, Meewind, Collin</p>
+            <p className="text-sm text-slate-400">Upload meerdere PDF's tegelijk — Centraal Beheer, ING, Raisin, DEGIRO en Evi (jaaroverzicht + transactieoverzicht), ABN AMRO, Meewind, Collin</p>
           </div>
         </div>
 
@@ -481,8 +482,8 @@ export default function ImportPage() {
             )}
             {importResultaat.transacties?.map((t, i) => (
               <div key={i} className="text-sm text-emerald-300/80 mb-3">
-                <p className="text-emerald-400">✓ DEGIRO transacties {t.jaar} verwerkt in {t.rekening}: {t.bijgewerkt} fonds(en) bijgewerkt{t.nieuw ? `, ${t.nieuw} nieuw` : ''}.</p>
-                <p>Aankopen {fmt(t.aankopen)} · verkopen {fmt(t.verkopen)} · dividend {fmt(t.dividend)} · kosten {fmt(t.kosten)}</p>
+                <p className="text-emerald-400">✓ {t.bank} transacties {t.jaar} verwerkt in {t.rekening}: {t.bijgewerkt} fonds(en) bijgewerkt{t.nieuw ? `, ${t.nieuw} nieuw` : ''}.</p>
+                <p>Aankopen {fmt(t.aankopen)} · verkopen {fmt(t.verkopen)}{t.dividend ? ` · dividend ${fmt(t.dividend)}` : ''}{t.rente ? ` · rente ${fmt(t.rente)}` : ''} · kosten {fmt(t.kosten)}</p>
                 {t.waarschuwingen.map((w, j) => <p key={j} className="text-amber-300">⚠️ {w}</p>)}
               </div>
             ))}

@@ -1,3 +1,3 @@
-// Versie: Fix172
+// Versie: Fix173
 // Enige plek waar het versienummer staat — bij elke Fix ophogen.
-export const APP_VERSIE = 'Fix172';
+export const APP_VERSIE = 'Fix173';

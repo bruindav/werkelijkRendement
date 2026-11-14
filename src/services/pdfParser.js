@@ -1,4 +1,4 @@
-// Versie: Fix172
+// Versie: Fix173
 // PDF Parser - volledig client-side met pdf.js
 // Herkent: Centraal Beheer (sparen/deposito), Raisin, ABN AMRO, Evi (Van Lanschot)
 // Fix101 - ABN AMRO parser herschreven voor nieuw PDF-formaat 2025
@@ -26,6 +26,8 @@ export function detectBankType(text) {
   // Fix171: DEGIRO rekeningoverzicht (transacties) — vult aankopen, verkopen en kosten aan
   if (text.includes('DEGIRO') && /Rekeningoverzicht van \d{2}-\d{2}-\d{4}/.test(text)) return 'degiro_transacties';
   if (text.includes('Collin Crowdfund') || text.includes('JAAROPGAVE') && text.includes('Portefeuillewaarde')) return 'collin';
+  // Fix173: Evi transactieoverzicht ('Verwerkte transacties') vóór het Evi jaaroverzicht herkennen
+  if (text.includes('Evi') && text.includes('Verwerkte transacties') && text.includes('Overzicht transacties')) return 'evi_transacties';
   if (text.includes('Evi') && text.includes('Van Lanschot')) return 'evi';
   if (text.includes('Fiscaal jaaroverzicht') && text.includes('Vermogen per')) return 'evi';
   if (text.includes('Centraal Beheer') || text.includes('RentePlús') || text.includes('RenteVast')) {
@@ -421,6 +423,67 @@ function parseEviTekst(text) {
   };
 }
 
+// ============ EVI TRANSACTIEOVERZICHT ============
+// Fix173: aankopen en verkopen per fonds, dienstverleningskosten en rente uit 'Verwerkte transacties'.
+// Stortingen zijn geen rendement en worden overgeslagen. Fondsen hebben geen ISIN: koppelen op naam.
+function parseEviTransacties(text) {
+  const r2 = (n) => Math.round((n || 0) * 100) / 100;
+  const rekeningnummer = text.match(/Rekeningnummer\s+(\d{6,})/i)?.[1] || '';
+  const RIJ = /^(\d{2})-(\d{2})-(\d{4})\s+(.+?)\s+(Aankoop|Verkoop|Storting|Opname|Dienstverleningskosten|Kosten|Rente|Dividend)\s+(-?)\s*€\s*(-?[\d.]+,\d{2})$/i;
+  const rijen = [];
+  for (const line of text.split('\n')) {
+    const m = line.trim().match(RIJ);
+    if (!m) continue;
+    const [, dd, mm, jjjj, beschrijving, soort, min, bedragS] = m;
+    rijen.push({ datum: `${jjjj}-${mm}-${dd}`, jaar: parseInt(jjjj), beschrijving: beschrijving.trim(),
+      soort: soort.toLowerCase(), bedrag: Math.abs(parseBedrag(bedragS)) * (min ? -1 : 1) });
+  }
+  // Jaar = het jaar waarin de meeste transacties vallen
+  const telling = {};
+  rijen.forEach(r => { telling[r.jaar] = (telling[r.jaar] || 0) + 1; });
+  const jaar = parseInt(Object.entries(telling).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
+
+  const fondsen = new Map();
+  const fonds = (naam) => {
+    if (!fondsen.has(naam)) fondsen.set(naam, { naam, isin: '', aankopen: [], verkopen: [], kosten: 0, dividend: 0 });
+    return fondsen.get(naam);
+  };
+  const algemeneKosten = [];
+  let rente = 0;
+  for (const r of rijen.filter(x => x.jaar === jaar)) {
+    if (r.soort === 'aankoop' || r.soort === 'verkoop') {
+      const tx = { datum: r.datum, aantal: 0, prijs: 0, totaal: r2(Math.abs(r.bedrag)), bron: 'evi-transactieoverzicht' };
+      if (tx.totaal > 0) fonds(r.beschrijving)[r.soort === 'aankoop' ? 'aankopen' : 'verkopen'].push(tx);
+    } else if (r.soort === 'dienstverleningskosten' || r.soort === 'kosten') {
+      algemeneKosten.push({ datum: r.datum, omschrijving: 'Dienstverleningskosten', bedrag: r2(Math.abs(r.bedrag)) });
+    } else if (r.soort === 'rente') {
+      rente += r.bedrag;
+    } else if (r.soort === 'dividend') {
+      fonds(r.beschrijving).dividend += r.bedrag;
+    }
+  }
+  for (const f of fondsen.values()) f.dividend = r2(f.dividend);
+  const fondsLijst = [...fondsen.values()];
+  const totaalAlgemeen = r2(algemeneKosten.reduce((t, k) => t + k.bedrag, 0));
+  const som = (key) => r2(fondsLijst.reduce((t, f) => t + f[key].reduce((s2, x) => s2 + x.totaal, 0), 0));
+  const samenvatting = {
+    aankopen: som('aankopen'), verkopen: som('verkopen'),
+    kosten: totaalAlgemeen,
+    dividend: r2(fondsLijst.reduce((t, f) => t + f.dividend, 0)),
+    rente: r2(rente),
+  };
+  const fmtE = (n) => `€ ${n.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return {
+    bank: 'Evi (Van Lanschot)', type: 'evi_transacties', jaar, rekeningnummer,
+    bankPatroon: 'evi', kostenNaam: 'Evi dienstverleningskosten', bron: 'evi-transactieoverzicht',
+    fondsen: fondsLijst, algemeneKosten, totaalAlgemeneKosten: totaalAlgemeen, samenvatting, waarschuwingen: [],
+    rekeningen: [{
+      naam: `Transacties: aankopen ${fmtE(samenvatting.aankopen)}, verkopen ${fmtE(samenvatting.verkopen)}, kosten ${fmtE(samenvatting.kosten)}, rente ${fmtE(samenvatting.rente)}`,
+      type: 'aanvulling',
+    }],
+  };
+}
+
 // ============ HOOFD PARSE FUNCTIE ============
 // Fix135: rekeninghouder(s) uit het jaaroverzicht halen (voor eigenaar: ik / partner / samen)
 const NAAM = String.raw`(?:[A-Z]\.){1,5}\s?(?:(?:de|van|der|den|ten|ter|het|'t)\s)*[A-Z][A-Za-z'\-]+|[A-Z][a-z]+(?:\s[A-Z][a-z]+)*(?:\s(?:de|van|der|den|ten|ter|het))*\s[A-Z][A-Za-z'\-]+`;
@@ -462,6 +525,7 @@ function parseerPDFBasis(text) {
     case 'raisin':          return parseRaisin(text);
     case 'abn_amro':        return parseAbnAmro(text);
     case 'evi':             return parseEviTekst(text);
+    case 'evi_transacties': return parseEviTransacties(text);
     case 'degiro':          return parseDegiro(text);
     case 'degiro_transacties': return parseDegiroTransacties(text);
     case 'collin':          return parseCollin(text);

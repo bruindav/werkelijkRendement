@@ -1,4 +1,4 @@
-// Versie: Fix172
+// Versie: Fix173
 // Fix109 - Valuta velden opslaan bij import
 // Fix105 - Gratis limieten ingebouwd in voegBankToe en voegRekeningToe
 // Lokale database hooks — vervangt useFirestore.js
@@ -544,33 +544,46 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
 const TRANSACTIE_BRON = 'degiro-rekeningoverzicht';
 const ALGEMENE_KOSTEN_NAAM = 'DEGIRO kosten (aansluitingskosten e.d.)';
 
-export async function verwerkDegiroTransacties(jaar, res) {
+// Fix173: algemeen gemaakt voor elk transactieoverzicht (DEGIRO, Evi). Het parse-resultaat geeft
+// bankPatroon, bron en kostenNaam mee; zonder die velden gelden de DEGIRO-waarden.
+export async function verwerkDegiroTransacties(jaar, res) { return verwerkTransactieOverzicht(jaar, res); }
+
+export async function verwerkTransactieOverzicht(jaar, res) {
   const norm = (t) => String(t || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const geenJaar = `Geen DEGIRO-beleggingsrekening in ${jaar} gevonden. Importeer eerst het DEGIRO jaaroverzicht van ${jaar}.`;
+  const compact = (t) => norm(t).replace(/[^a-z0-9]/g, '');
+  const bron = res.bron || TRANSACTIE_BRON;
+  const kostenNaam = res.kostenNaam || ALGEMENE_KOSTEN_NAAM;
+  const bankLabel = res.bank || 'DEGIRO';
+  const patroon = new RegExp(res.bankPatroon || 'degiro', 'i');
+  const geenJaar = `Geen ${bankLabel}-beleggingsrekening in ${jaar} gevonden. Importeer eerst het ${bankLabel} jaaroverzicht van ${jaar}.`;
   const banken = await db.banken.where('year').equals(String(jaar)).toArray();
-  const bankIds = banken.filter(b => /degiro/i.test(b.naam || '')).map(b => b.id);
+  const bankIds = banken.filter(b => patroon.test(b.naam || '')).map(b => b.id);
   if (!bankIds.length) throw new Error(geenJaar);
   const rekeningen = await db.rekeningen.filter(r => bankIds.includes(r.bankId) && r.type === 'beleggen').toArray();
   if (!rekeningen.length) throw new Error(geenJaar);
 
-  // Meerdere DEGIRO-rekeningen? Kies die met de meeste overeenkomende ISIN's
+  // Meerdere rekeningen? Zelfde rekeningnummer gaat voor, daarna de meeste overeenkomende fondsen
+  const zoek = (pos, f) => pos.find(x => f.isin && x.isin === f.isin)
+    || pos.find(x => compact(x.naam) === compact(f.naam))
+    || pos.find(x => x.naam_raw && compact(x.naam_raw) === compact(f.naam));
   let rek = null, posities = [], beste = -1;
   for (const r of rekeningen) {
     const pos = await db.posities.where('rekeningId').equals(r.id).toArray();
-    const score = (res.fondsen || []).filter(f => pos.some(p => p.isin && p.isin === f.isin)).length;
+    const nrMatch = res.rekeningnummer && String(r.rekeningnummer || '').replace(/\s/g, '') === res.rekeningnummer ? 1000 : 0;
+    const score = nrMatch + (res.fondsen || []).filter(f => zoek(pos, f)).length;
     if (score > beste) { beste = score; rek = r; posities = pos; }
   }
 
   // Handmatig al ingevoerd (zelfde datum, ongeveer zelfde bedrag)? Dan niet nog eens toevoegen.
   const voegSamen = (huidig, nieuw) => {
-    const handmatig = (huidig || []).filter(t => t.bron !== TRANSACTIE_BRON);
+    const handmatig = (huidig || []).filter(t => t.bron !== bron);
     const extra = nieuw.filter(n => !handmatig.some(h => h.datum === n.datum && Math.abs((h.totaal || 0) - n.totaal) < 1));
     return [...handmatig, ...extra];
   };
 
   let bijgewerkt = 0, nieuw = 0;
   for (const f of res.fondsen || []) {
-    const p = posities.find(x => f.isin && x.isin === f.isin) || posities.find(x => norm(x.naam) === norm(f.naam));
+    const p = zoek(posities, f);
     if (p) {
       await db.posities.update(p.id, {
         aankopen: voegSamen(p.aankopen, f.aankopen),
@@ -585,7 +598,7 @@ export async function verwerkDegiroTransacties(jaar, res) {
       const tx = [...f.aankopen, ...f.verkopen][0] || {};
       await db.posities.add({
         id: genId(), rekeningId: rek.id, bankId: rek.bankId, year: String(jaar),
-        naam: f.naam, type: 'aandeel', isin: f.isin, ticker: '',
+        naam: f.naam, type: f.isin ? 'aandeel' : 'fonds', isin: f.isin || '', ticker: '',
         jan1_waarde: 0, dec31_waarde: 0, jan1_aantal: 0, jan1_prijs: 0, dec31_aantal: 0, dec31_prijs: 0,
         aankopen: f.aankopen, verkopen: f.verkopen,
         dividend: f.dividend || 0, dividend_import: f.dividend || 0, rente: 0, kosten: f.kosten, kosten_import: f.kosten,
@@ -597,12 +610,12 @@ export async function verwerkDegiroTransacties(jaar, res) {
 
   // Kosten zonder fonds (aansluitingskosten beurzen e.d.) op een aparte regel
   const alg = r2(res.totaalAlgemeneKosten || 0);
-  const kostenPos = posities.find(x => x.naam === ALGEMENE_KOSTEN_NAAM);
+  const kostenPos = posities.find(x => x.naam === kostenNaam);
   if (kostenPos) await db.posities.update(kostenPos.id, { kosten: alg });
   else if (alg > 0) {
     await db.posities.add({
       id: genId(), rekeningId: rek.id, bankId: rek.bankId, year: String(jaar),
-      naam: ALGEMENE_KOSTEN_NAAM, type: 'overig', isin: '', ticker: '',
+      naam: kostenNaam, type: 'overig', isin: '', ticker: '',
       jan1_waarde: 0, dec31_waarde: 0, jan1_aantal: 0, jan1_prijs: 0, dec31_aantal: 0, dec31_prijs: 0,
       aankopen: [], verkopen: [], dividend: 0, rente: 0, kosten: alg, valuta: 'EUR',
     });
@@ -610,6 +623,25 @@ export async function verwerkDegiroTransacties(jaar, res) {
 
   // Fix172: dividend per fonds uit de transacties vervangt het totaalbedrag uit het jaaroverzicht
   const waarschuwingen = [];
+  const fE = (n) => `€ ${n.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  // Fix173: rente uit het overzicht (Evi: rente op het spaartegoed) op de spaarrekening met hetzelfde nummer
+  const renteTrans = r2(res.samenvatting?.rente || 0);
+  if (renteTrans > 0) {
+    const spaar = await db.rekeningen.filter(r => r.bankId === rek.bankId && r.type !== 'beleggen'
+      && (!res.rekeningnummer || String(r.rekeningnummer || '').replace(/\s/g, '') === res.rekeningnummer)).first();
+    if (spaar) {
+      const renteJaar = r2(spaar.rente_jaaroverzicht ?? spaar.ontvangen_rente ?? 0);
+      const upd = { ontvangen_rente: renteTrans };
+      if (spaar.rente_jaaroverzicht == null) upd.rente_jaaroverzicht = renteJaar;
+      await db.rekeningen.update(spaar.id, upd);
+      if (renteJaar > 0 && Math.abs(renteTrans - renteJaar) >= 0.05)
+        waarschuwingen.push(`Rente uit de transacties (${fE(renteTrans)}) wijkt ${fE(Math.abs(renteTrans - renteJaar))} af van het jaaroverzicht (${fE(renteJaar)}). Het bedrag uit de transacties is gebruikt.`);
+    } else {
+      waarschuwingen.push(`Rente ${fE(renteTrans)} niet verwerkt: geen spaartegoed van deze rekening gevonden.`);
+    }
+  }
+
   const divTrans = r2(res.samenvatting?.dividend || 0);
   if (divTrans > 0) {
     const inkPos = posities.find(x => x.naam === INKOMSTEN_POSITIE_NAAM);
