@@ -1,4 +1,4 @@
-// Versie: Fix173
+// Versie: Fix174
 // Fix173 - Evi transactieoverzicht: aankopen, verkopen, kosten en rente aanvullen
 // Fix172 - DEGIRO rekeningoverzicht: dividend per fonds, waarschuwing bij afwijking jaaroverzicht
 // Fix171 - DEGIRO rekeningoverzicht: aankopen, verkopen en kosten aanvullen; gedraaide (liggende) pagina's goed lezen
@@ -483,7 +483,7 @@ export default function ImportPage() {
             {importResultaat.transacties?.map((t, i) => (
               <div key={i} className="text-sm text-emerald-300/80 mb-3">
                 <p className="text-emerald-400">✓ {t.bank} transacties {t.jaar} verwerkt in {t.rekening}: {t.bijgewerkt} fonds(en) bijgewerkt{t.nieuw ? `, ${t.nieuw} nieuw` : ''}.</p>
-                <p>Aankopen {fmt(t.aankopen)} · verkopen {fmt(t.verkopen)}{t.dividend ? ` · dividend ${fmt(t.dividend)}` : ''}{t.rente ? ` · rente ${fmt(t.rente)}` : ''} · kosten {fmt(t.kosten)}</p>
+                <p>Aankopen {fmt(t.aankopen)} · verkopen {fmt(t.verkopen)}{t.dividend ? ` · dividend ${fmt(t.dividend)}` : ''}{t.rente ? ` · rente ${fmt(t.rente)}` : ''} · kosten {fmt(t.kosten)}{t.kosten_via_verkoop ? ` (waarvan ${fmt(t.kosten_via_verkoop)} betaald via verkoop van fondsdelen, toegerekend aan die fondsen)` : ''}</p>
                 {t.waarschuwingen.map((w, j) => <p key={j} className="text-amber-300">⚠️ {w}</p>)}
               </div>
             ))}

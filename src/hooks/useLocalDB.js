@@ -1,4 +1,4 @@
-// Versie: Fix173
+// Versie: Fix174
 // Fix109 - Valuta velden opslaan bij import
 // Fix105 - Gratis limieten ingebouwd in voegBankToe en voegRekeningToe
 // Lokale database hooks — vervangt useFirestore.js
@@ -610,7 +610,8 @@ export async function verwerkTransactieOverzicht(jaar, res) {
 
   // Kosten zonder fonds (aansluitingskosten beurzen e.d.) op een aparte regel
   const alg = r2(res.totaalAlgemeneKosten || 0);
-  const kostenPos = posities.find(x => x.naam === kostenNaam);
+  const kostenPos = posities.find(x => x.naam === kostenNaam || (res.oudeKostenNamen || []).includes(x.naam));
+  if (kostenPos && kostenPos.naam !== kostenNaam) await db.posities.update(kostenPos.id, { naam: kostenNaam });
   if (kostenPos) await db.posities.update(kostenPos.id, { kosten: alg });
   else if (alg > 0) {
     await db.posities.add({

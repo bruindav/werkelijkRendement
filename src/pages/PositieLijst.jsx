@@ -1,3 +1,4 @@
+// Fix174 - Verkoop voor kosten (Evi) gemarkeerd in de verkopen
 // Fix 9 - Auto aantal berekenen + kosten per positie
 // Fix 7 - Dec31 koers fix + transacties bewerkbaar
 // Fix 3 - Ticker uitleg notatie per land
@@ -624,6 +625,8 @@ function TransactieRij({ transactie, type, kleur, jaar, onUpdate, onVerwijder })
                 </span>
               )}
             </>
+          : transactie.voor_kosten
+          ? <span className="text-amber-400/90 italic">verkocht voor kosten</span>
           : <span className="text-slate-500 italic">bedrag</span>
         }
       </span>
@@ -1045,6 +1048,11 @@ function PositieKaart({ positie, year, onUpdate, onVerwijder }) {
                       </span>
                     )}
                   </button>
+                  {!isAankoop && lijst.some(t => t.voor_kosten) && (
+                    <span className="text-xs text-amber-400/90" title="Evi verkoopt kleine fracties om de kosten te betalen. Dit bedrag staat ook bij de kosten van dit fonds.">
+                      waarvan {formatEuro(lijst.filter(t => t.voor_kosten).reduce((s, t) => s + (t.totaal || 0), 0))} voor kosten
+                    </span>
+                  )}
                   {totaalBedrag > 0 && (
                     <span className={`text-sm font-semibold text-${kleur}-400`}>
                       {isAankoop ? '' : '-'}{formatEuro(totaalBedrag)}

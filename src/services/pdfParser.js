@@ -1,4 +1,4 @@
-// Versie: Fix173
+// Versie: Fix174
 // PDF Parser - volledig client-side met pdf.js
 // Herkent: Centraal Beheer (sparen/deposito), Raisin, ABN AMRO, Evi (Van Lanschot)
 // Fix101 - ABN AMRO parser herschreven voor nieuw PDF-formaat 2025
@@ -464,18 +464,43 @@ function parseEviTransacties(text) {
   }
   for (const f of fondsen.values()) f.dividend = r2(f.dividend);
   const fondsLijst = [...fondsen.values()];
-  const totaalAlgemeen = r2(algemeneKosten.reduce((t, k) => t + k.bedrag, 0));
+  const kostenTotaal = r2(algemeneKosten.reduce((t, k) => t + k.bedrag, 0));
+
+  // Fix174: Evi verkoopt kleine fracties om de dienstverleningskosten te betalen. Een verkoop binnen
+  // 5 dagen van een kostenboeking telt als 'verkoop voor kosten': de kosten komen dan bij dat fonds,
+  // de verkoop blijft staan (anders klopt het koersresultaat niet). Totaal blijft gelijk.
+  const dagen = (a, b) => Math.abs(new Date(a) - new Date(b)) / 86400000;
+  let kostenVerkopen = 0;
+  for (const f of fondsLijst) {
+    for (const v of f.verkopen) {
+      if (algemeneKosten.some(k => dagen(k.datum, v.datum) <= 5)) {
+        v.voor_kosten = true;
+        f.kosten += v.totaal;
+        kostenVerkopen += v.totaal;
+      }
+    }
+  }
+  // Meer verkocht dan er aan kosten is ingehouden? Dan de fondskosten naar rato terugbrengen.
+  if (kostenVerkopen > kostenTotaal && kostenVerkopen > 0) {
+    const factor = kostenTotaal / kostenVerkopen;
+    fondsLijst.forEach(f => { f.kosten *= factor; });
+    kostenVerkopen = kostenTotaal;
+  }
+  fondsLijst.forEach(f => { f.kosten = r2(f.kosten); });
+  const toegerekend = r2(fondsLijst.reduce((t, f) => t + f.kosten, 0));
+  const totaalAlgemeen = r2(Math.max(0, kostenTotaal - toegerekend));
   const som = (key) => r2(fondsLijst.reduce((t, f) => t + f[key].reduce((s2, x) => s2 + x.totaal, 0), 0));
   const samenvatting = {
     aankopen: som('aankopen'), verkopen: som('verkopen'),
-    kosten: totaalAlgemeen,
+    kosten: kostenTotaal,
+    kosten_via_verkoop: toegerekend,
     dividend: r2(fondsLijst.reduce((t, f) => t + f.dividend, 0)),
     rente: r2(rente),
   };
   const fmtE = (n) => `€ ${n.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return {
     bank: 'Evi (Van Lanschot)', type: 'evi_transacties', jaar, rekeningnummer,
-    bankPatroon: 'evi', kostenNaam: 'Evi dienstverleningskosten', bron: 'evi-transactieoverzicht',
+    bankPatroon: 'evi', kostenNaam: 'Evi dienstverleningskosten (niet uit verkopen)', oudeKostenNamen: ['Evi dienstverleningskosten'], bron: 'evi-transactieoverzicht',
     fondsen: fondsLijst, algemeneKosten, totaalAlgemeneKosten: totaalAlgemeen, samenvatting, waarschuwingen: [],
     rekeningen: [{
       naam: `Transacties: aankopen ${fmtE(samenvatting.aankopen)}, verkopen ${fmtE(samenvatting.verkopen)}, kosten ${fmtE(samenvatting.kosten)}, rente ${fmtE(samenvatting.rente)}`,
