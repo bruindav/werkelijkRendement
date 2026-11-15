@@ -1,4 +1,4 @@
-// Versie: Fix175
+// Versie: Fix176
 // Fix109 - Valuta velden opslaan bij import
 // Fix105 - Gratis limieten ingebouwd in voegBankToe en voegRekeningToe
 // Lokale database hooks — vervangt useFirestore.js
@@ -238,6 +238,11 @@ export async function kopieerJaar(_uid, vanJaar, naarJaar) {
       .toArray();
 
     for (const rek of rekeningen) {
+      // Fix176: in het oude jaar opgeheven rekening (saldo 31-12 nul, of deposito vervallen) niet meenemen
+      const SALDO = ['sparen', 'deposito', 'rekening-courant', 'geldrekening'];
+      const opgeheven = SALDO.includes(rek.type) && !(rek.dec31_saldo > 0) && (rek.jan1_saldo > 0
+        || (rek.deposito_einddatum && rek.deposito_einddatum < `${naarJaar}-01-01`));
+      if (opgeheven) continue;
       const nieuwRekId = genId();
       await db.rekeningen.add({
         ...rek,
@@ -248,6 +253,8 @@ export async function kopieerJaar(_uid, vanJaar, naarJaar) {
         jan1_saldo: rek.dec31_saldo || 0,
         dec31_saldo: 0,
         ontvangen_rente: 0,
+        // Fix176: vergelijkingsbedragen van het oude jaaroverzicht horen niet bij het nieuwe jaar
+        dividend_jaaroverzicht: null, rente_jaaroverzicht: null, voorlopig: false,
       });
 
       const posities = await db.posities
@@ -255,6 +262,10 @@ export async function kopieerJaar(_uid, vanJaar, naarJaar) {
         .toArray();
 
       for (const pos of posities) {
+        // Fix176: totaalregels uit imports (dividend/rente, kosten) en verkochte posities niet meenemen
+        const isTotaalregel = pos.type === 'overig' && !(pos.jan1_waarde > 0) && !(pos.dec31_waarde > 0);
+        const verkocht = !(pos.dec31_waarde > 0) && (pos.verkopen || []).length > 0;
+        if (isTotaalregel || verkocht) continue;
         await db.posities.add({
           ...pos,
           id: genId(),
@@ -272,6 +283,9 @@ export async function kopieerJaar(_uid, vanJaar, naarJaar) {
           verkopen: [],
           dividend: 0,
           rente: 0,
+          kosten: 0, kosten_import: 0, dividend_import: 0,
+          jan1_koers_lokaal: pos.dec31_koers_lokaal || 0,
+          dec31_koers_lokaal: 0,
           maandelijks_bedrag: pos.maandelijks_bedrag || 0,
         });
       }
@@ -324,6 +338,54 @@ function inkomstenRest(rek, posities) {
 }
 
 // Bestaande rekening (al eerder geïmporteerd) aanvullen met dividend/rente als daar nog niets staat
+// Fix176: jaaroverzicht over een bestaande beleggingsrekening (gekopieerd jaar, of eerder aangevuld met
+// transacties): waarden en aantallen per fonds op 1-1 en 31-12 overnemen, nieuwe fondsen toevoegen.
+// Aankopen, verkopen, kosten en dividend uit transacties blijven staan.
+async function werkPositiesBij(bestaand, rek) {
+  const compact = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  let gewijzigd = false;
+  // Beleggingsrekening zonder posities (waarden op rekeningniveau, bv. Centraal Beheer)
+  const rekUpd = {};
+  for (const k of ['jan1_waarde', 'dec31_waarde', 'aankopen_totaal', 'verkopen_totaal']) {
+    if (rek[k] !== undefined && Math.abs((bestaand[k] || 0) - (rek[k] || 0)) >= 0.005) rekUpd[k] = rek[k] || 0;
+  }
+  if (Object.keys(rekUpd).length) { await db.rekeningen.update(bestaand.id, rekUpd); gewijzigd = true; }
+
+  const nieuwe = rek.posities || [];
+  if (!nieuwe.length) return gewijzigd;
+  const pos = await db.posities.where('rekeningId').equals(bestaand.id).toArray();
+  const VELDEN = ['jan1_waarde', 'dec31_waarde', 'jan1_aantal', 'jan1_prijs', 'dec31_aantal', 'dec31_prijs', 'jan1_koers_lokaal', 'dec31_koers_lokaal'];
+  for (const np of nieuwe) {
+    const p = pos.find(x => np.isin && x.isin === np.isin)
+      || pos.find(x => compact(x.naam) === compact(np.naam))
+      || pos.find(x => np.naam_raw && compact(x.naam) === compact(np.naam_raw));
+    if (p) {
+      const upd = {};
+      for (const k of VELDEN) if (np[k] !== undefined && Math.abs((p[k] || 0) - (np[k] || 0)) >= 0.00005) upd[k] = np[k] || 0;
+      if (np.isin && !p.isin) upd.isin = np.isin;
+      if (np.ticker && !p.ticker) upd.ticker = np.ticker;
+      if (np.valuta && np.valuta !== (p.valuta || 'EUR')) upd.valuta = np.valuta;
+      if (!(p.aankopen || []).length && (np.aankopen || []).length) upd.aankopen = np.aankopen;
+      if (!(p.verkopen || []).length && (np.verkopen || []).length) upd.verkopen = np.verkopen;
+      if (!(p.kosten > 0) && np.kosten > 0) upd.kosten = np.kosten;
+      if (Object.keys(upd).length) { await db.posities.update(p.id, upd); gewijzigd = true; }
+    } else {
+      await db.posities.add({
+        id: genId(), rekeningId: bestaand.id, bankId: bestaand.bankId, year: bestaand.year,
+        naam: np.naam, type: np.type || 'fonds', isin: np.isin || '', ticker: np.ticker || '',
+        jan1_waarde: np.jan1_waarde || 0, dec31_waarde: np.dec31_waarde || 0,
+        jan1_aantal: np.jan1_aantal || 0, jan1_prijs: np.jan1_prijs || 0,
+        dec31_aantal: np.dec31_aantal || 0, dec31_prijs: np.dec31_prijs || 0,
+        aankopen: np.aankopen || [], verkopen: np.verkopen || [],
+        dividend: 0, rente: np.rente || 0, kosten: np.kosten || 0,
+        valuta: np.valuta || 'EUR', jan1_koers_lokaal: np.jan1_koers_lokaal || 0, dec31_koers_lokaal: np.dec31_koers_lokaal || 0,
+      });
+      gewijzigd = true;
+    }
+  }
+  return gewijzigd;
+}
+
 async function vulInkomstenAan(bestaand, rek, normFn) {
   if (bestaand.type === 'beleggen' && rek.type === 'beleggen') {
     const pos = await db.posities.where('rekeningId').equals(bestaand.id).toArray();
@@ -395,6 +457,7 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
   const toegevoegd = [];
   const overgeslagen = [];
   const bijgewerkt = [];
+  const waarschuwingen = [];
 
   for (const rek of rekeningRows) {
     const naam = rek.weergave_naam || rek.naam;
@@ -468,6 +531,13 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
           if (nieuw && Math.abs((dubbele[k] || 0) - nieuw) >= 0.005) upd[k] = nieuw;
         }
         if (Object.keys(upd).length) { await db.rekeningen.update(dubbele.id, upd); Object.assign(dubbele, upd); bedragenGewijzigd = true; }
+      }
+      // Fix176: bestaande beleggingsrekening (bv. een gekopieerd jaar): waarden per fonds bijwerken
+      if (dubbele.type === 'beleggen' && rek.type === 'beleggen' && (await werkPositiesBij(dubbele, rek))) bedragenGewijzigd = true;
+      // Fix176: dividend kwam al uit een transactieoverzicht? Dan vergelijken met het jaaroverzicht.
+      if (dubbele.type === 'beleggen' && rek.type === 'beleggen') {
+        const w = await vergelijkDividend(dubbele, rek);
+        if (w) waarschuwingen.push(w);
       }
       if ((await vulInkomstenAan(dubbele, rek, norm)) || bedragenGewijzigd) bijgewerkt.push(naam || 'rekening');
       else overgeslagen.push(naam || 'rekening');
@@ -566,7 +636,19 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
   }
   // Lege bank (alles dubbel en zelf aangemaakt) opruimen
   if (!bestaandeBank && toegevoegd.length === 0 && (await db.rekeningen.where('bankId').equals(bankId).count()) === 0) await db.banken.delete(bankId);
-  return { bankId, toegevoegd, overgeslagen, bijgewerkt };
+  return { bankId, toegevoegd, overgeslagen, bijgewerkt, waarschuwingen };
+}
+
+async function vergelijkDividend(bestaand, rek) {
+  const pos = await db.posities.where('rekeningId').equals(bestaand.id).toArray();
+  if (!pos.some(p => (p.dividend_import || 0) > 0)) return null;
+  const jaar = Math.max(rek.dividend_totaal || 0, (rek.posities || []).reduce((t, p) => t + (p.dividend || 0), 0));
+  if (!(jaar > 0)) return null;
+  await db.rekeningen.update(bestaand.id, { dividend_jaaroverzicht: Math.round(jaar * 100) / 100 });
+  const trans = pos.reduce((t, p) => t + (p.dividend || 0), 0);
+  if (Math.abs(trans - jaar) < 1) return null;
+  const f = (n) => `€ ${n.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${bestaand.naam}: dividend uit de transacties (${f(trans)}) wijkt ${f(Math.abs(trans - jaar))} af van het jaaroverzicht (${f(jaar)}). De bedragen uit de transacties blijven staan.`;
 }
 
 // ============ RAISIN PRODUCTBEVESTIGING ============

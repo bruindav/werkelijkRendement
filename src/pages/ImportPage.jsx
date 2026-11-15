@@ -1,4 +1,5 @@
-// Versie: Fix175
+// Versie: Fix176
+// Fix176 - Waarschuwingen uit de jaaroverzicht-import tonen (dividend wijkt af van transacties)
 // Fix175 - Raisin productbevestiging zonder bestaand deposito: rekening alvast (voorlopig) aanmaken
 // Fix173 - Evi transactieoverzicht: aankopen, verkopen, kosten en rente aanvullen
 // Fix172 - DEGIRO rekeningoverzicht: dividend per fonds, waarschuwing bij afwijking jaaroverzicht
@@ -315,7 +316,8 @@ export default function ImportPage() {
     const bijgewerkt = [];
     const sheets = [];
     const transacties = [];
-    const tel = (r) => { totaal += r.toegevoegd.length; dubbel.push(...r.overgeslagen); bijgewerkt.push(...(r.bijgewerkt || [])); return r; };
+    const waarschuwingen = [];
+    const tel = (r) => { waarschuwingen.push(...(r.waarschuwingen || [])); totaal += r.toegevoegd.length; dubbel.push(...r.overgeslagen); bijgewerkt.push(...(r.bijgewerkt || [])); return r; };
 
     // Fix171: rekeningoverzichten als laatste, zodat het jaaroverzicht uit dezelfde batch er al staat
     const volgorde = [...bestanden].sort((a, b) =>
@@ -369,7 +371,7 @@ export default function ImportPage() {
       }
     }
 
-    setImportResultaat({ totaal, dubbel, bijgewerkt, sheets, transacties });
+    setImportResultaat({ totaal, dubbel, bijgewerkt, sheets, transacties, waarschuwingen });
     setImportStatus('klaar');
   };
 
@@ -486,6 +488,9 @@ export default function ImportPage() {
                 {importResultaat.totaal} rekening(en) geïmporteerd.
               </p>
             )}
+            {importResultaat.waarschuwingen?.map((w, i) => (
+              <p key={`w${i}`} className="text-sm text-amber-300 mb-2">⚠️ {w}</p>
+            ))}
             {importResultaat.transacties?.map((t, i) => (
               <div key={i} className="text-sm text-emerald-300/80 mb-3">
                 <p className="text-emerald-400">✓ {t.bank} transacties {t.jaar} verwerkt in {t.rekening}: {t.bijgewerkt} fonds(en) bijgewerkt{t.nieuw ? `, ${t.nieuw} nieuw` : ''}.</p>
