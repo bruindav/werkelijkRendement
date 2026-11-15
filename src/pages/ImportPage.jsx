@@ -1,4 +1,5 @@
-// Versie: Fix174
+// Versie: Fix175
+// Fix175 - Raisin productbevestiging zonder bestaand deposito: rekening alvast (voorlopig) aanmaken
 // Fix173 - Evi transactieoverzicht: aankopen, verkopen, kosten en rente aanvullen
 // Fix172 - DEGIRO rekeningoverzicht: dividend per fonds, waarschuwing bij afwijking jaaroverzicht
 // Fix171 - DEGIRO rekeningoverzicht: aankopen, verkopen en kosten aanvullen; gedraaide (liggende) pagina's goed lezen
@@ -9,7 +10,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { pasProductsheetToe } from '../services/rekeningMeta';
-import { importeerBank, verwerkTransactieOverzicht, telJaarData, verwijderJaarData, jaarWaarschuwing } from '../hooks/useLocalDB';
+import { importeerBank, verwerkTransactieOverzicht, maakVoorlopigDeposito, telJaarData, verwijderJaarData, jaarWaarschuwing } from '../hooks/useLocalDB';
 import { parseerPDF, detectBankType } from '../services/pdfParser';
 import Layout from '../components/Layout';
 import Breadcrumb from '../components/Breadcrumb';
@@ -336,7 +337,12 @@ export default function ImportPage() {
         } else if (resultaat.type === 'raisin_productsheet') {
           const sh = resultaat.productsheet;
           const n = await pasProductsheetToe(sh);
-          sheets.push(`${sh.partnerbank || 'Raisin'} ${sh.looptijd_maanden} mnd ${sh.rente_pct}%${n ? '' : ' (wordt toegepast zodra het jaaroverzicht is geïmporteerd)'}`);
+          let extra = '';
+          if (!n) {
+            const jaar = await maakVoorlopigDeposito(sh);
+            extra = ` — rekening alvast aangemaakt in ${jaar} (voorlopig, het jaaroverzicht werkt hem later bij)`;
+          }
+          sheets.push(`${sh.partnerbank || 'Raisin'} ${sh.looptijd_maanden} mnd ${sh.rente_pct}%${extra}`);
         } else if (resultaat.type === 'raisin') {
           const groepen = {};
           resultaat.rekeningen.forEach((rec, i) => {

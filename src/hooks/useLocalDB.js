@@ -1,4 +1,4 @@
-// Versie: Fix174
+// Versie: Fix175
 // Fix109 - Valuta velden opslaan bij import
 // Fix105 - Gratis limieten ingebouwd in voegBankToe en voegRekeningToe
 // Lokale database hooks — vervangt useFirestore.js
@@ -424,6 +424,38 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
         continue;
       }
     }
+    // Fix175: voorlopig deposito (aangemaakt uit een Raisin-productbevestiging) met hetzelfde kenmerk,
+    // eventueel onder een anders gespelde banknaam: het jaaroverzicht neemt die rekening over.
+    if (!dubbele && rek.kenmerk) {
+      const voorlopig = await db.rekeningen.filter(r => r.voorlopig && String(r.year) === String(jaar)
+        && r.kenmerk && norm(r.kenmerk) === norm(rek.kenmerk)).first();
+      if (voorlopig) {
+        const oudeBankId = voorlopig.bankId;
+        if (oudeBankId !== bankId) {
+          await db.rekeningen.update(voorlopig.id, { bankId, volgorde: bestaandeRek.length });
+          await db.posities.where('rekeningId').equals(voorlopig.id).modify({ bankId });
+          const rest = await db.rekeningen.where('bankId').equals(oudeBankId).count();
+          if (rest === 0) await db.banken.delete(oudeBankId);
+          voorlopig.bankId = bankId;
+        }
+        bestaandeRek.push(voorlopig);
+        dubbele = voorlopig;
+      }
+    }
+    // Fix175: voorlopige rekening krijgt naam, bedragen en notitie uit het jaaroverzicht (ook nullen)
+    if (dubbele?.voorlopig) {
+      const upd = {
+        naam, voorlopig: false,
+        jan1_saldo: rek.jan1_saldo || 0, dec31_saldo: rek.dec31_saldo || 0, ontvangen_rente: rek.ontvangen_rente || 0,
+        notitie: rek.notitie || '',
+        ...(rek.land ? { land: rek.land } : {}),
+        ...(rek.houders ? { houders: rek.houders } : {}),
+      };
+      await db.rekeningen.update(dubbele.id, upd);
+      Object.assign(dubbele, upd);
+      bijgewerkt.push(naam || 'rekening');
+      continue;
+    }
     if (dubbele) {
       if (rek.houders && !dubbele.houders) await db.rekeningen.update(dubbele.id, { houders: rek.houders });
       // Eerder geïmporteerd zonder dividend/rente? Dan alsnog aanvullen.
@@ -533,8 +565,29 @@ export async function importeerBank(jaar, bankData, rekeningRows) {
     }
   }
   // Lege bank (alles dubbel en zelf aangemaakt) opruimen
-  if (!bestaandeBank && toegevoegd.length === 0) await db.banken.delete(bankId);
+  if (!bestaandeBank && toegevoegd.length === 0 && (await db.rekeningen.where('bankId').equals(bankId).count()) === 0) await db.banken.delete(bankId);
   return { bankId, toegevoegd, overgeslagen, bijgewerkt };
+}
+
+// ============ RAISIN PRODUCTBEVESTIGING ============
+// Fix175: deposito uit een productbevestiging alvast aanmaken als het nog niet via een jaaroverzicht
+// bestaat. Jaar = jaar van de ingangsdatum. De rekening is 'voorlopig': het jaaroverzicht neemt hem
+// later over (zelfde FDA-kenmerk), ook als de banknaam daar anders gespeld is.
+export async function maakVoorlopigDeposito(sheet) {
+  const jaar = parseInt(String(sheet.deposito_startdatum || '').slice(0, 4)) || new Date().getFullYear();
+  const pct = sheet.rente_pct ? `${Number(sheet.rente_pct).toFixed(2)}%` : '';
+  const omschr = `DEPOSITO ${sheet.looptijd_maanden || ''} MAANDEN ${pct}`.replace(/\s+/g, ' ').trim();
+  const bank = sheet.partnerbank || 'Raisin';
+  await importeerBank(jaar, { naam: `Raisin – ${bank}` }, [{
+    naam: `${bank} - ${omschr}`, weergave_naam: omschr, type: 'deposito',
+    kenmerk: sheet.kenmerk, rente_pct: sheet.rente_pct || 0, looptijd_maanden: sheet.looptijd_maanden || null,
+    jan1_saldo: 0, dec31_saldo: sheet.startbedrag || 0, ontvangen_rente: 0, kosten: 0,
+    notitie: 'Voorlopig — uit productbevestiging. Wordt bijgewerkt zodra het jaaroverzicht is geïmporteerd.',
+  }]);
+  const rek = await db.rekeningen.filter(r => String(r.year) === String(jaar) && r.kenmerk
+    && r.kenmerk.replace(/\s+/g, '').toLowerCase() === String(sheet.kenmerk).replace(/\s+/g, '').toLowerCase()).first();
+  if (rek && !rek.voorlopig && (rek.jan1_saldo || 0) === 0 && !rek.ontvangen_rente) await db.rekeningen.update(rek.id, { voorlopig: true });
+  return jaar;
 }
 
 // ============ DEGIRO REKENINGOVERZICHT ============
